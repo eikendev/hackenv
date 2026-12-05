@@ -114,6 +114,8 @@ This is by design and admittedly opinionated.
 
 The VM uses user-mode networking via [passt](https://passt.top/), so no bridge or privileges are needed.
 Its SSH server is reachable at `127.0.0.1` on the port above.
+To know when the VM is ready, hackenv talks to the QEMU guest agent that both live images ship, and uses it to start the SSH server and authorize your key.
+If the agent does not answer, for example with an older image, hackenv falls back to typing the commands into a console of the VM, which takes longer.
 `hackenv up` logs which host features it detected (machine type, CPU mode, video model) and picks sensible fallbacks when a modern one is missing.
 
 ### Connecting to the VM

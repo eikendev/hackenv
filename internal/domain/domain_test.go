@@ -45,6 +45,7 @@ func TestRenderDefaults(t *testing.T) {
 		"<mouse mode='server'/>",
 		"<range start='2222' to='22'/>",
 		"<target dir='shared'/>",
+		"<target type='virtio' name='org.qemu.guest_agent.0'/>",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)

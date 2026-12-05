@@ -8,13 +8,16 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 	rawLibvirt "libvirt.org/go/libvirt"
 
+	"github.com/eikendev/hackenv/internal/agent"
 	"github.com/eikendev/hackenv/internal/banner"
 	"github.com/eikendev/hackenv/internal/constants"
 	"github.com/eikendev/hackenv/internal/domain"
@@ -29,14 +32,18 @@ import (
 )
 
 const (
-	sharedDir         = "shared"
-	maxPort           = 65535
-	bootGraceDelay    = 20 * time.Second
-	sshReadyTimeout   = 2 * time.Minute
-	sshProbeWindow    = 10 * time.Second
-	sshProbeInterval  = time.Second
-	sshConnectTimeout = 20 * time.Second
-	guestSharedDir    = "/shared"
+	sharedDir           = "shared"
+	maxPort             = 65535
+	agentReadyTimeout   = 90 * time.Second
+	agentProbeInterval  = time.Second
+	agentCommandTimeout = 30 * time.Second
+	sshReadyTimeout     = 2 * time.Minute
+	sshProbeWindow      = 10 * time.Second
+	sshProbeInterval    = time.Second
+	sshConnectTimeout   = 20 * time.Second
+	versionCheckTimeout = 5 * time.Second
+	guestSharedDir      = "/shared"
+	guestSystemctl      = "/usr/bin/systemctl"
 )
 
 // UpCommand represents the options specific to the up command.
@@ -138,10 +145,55 @@ func pollSSH(port int, window time.Duration) bool {
 	}
 }
 
-func waitForSSH(dom *rawLibvirt.Domain, image *images.Image, port int) error {
-	slog.Info("waiting for guest boot", "image", image.Name)
-	time.Sleep(bootGraceDelay)
+func startSSHViaAgent(dom agent.Domain, image *images.Image, port int, publicKey string) error {
+	slog.Info("waiting for guest agent", "image", image.Name)
 
+	readyCtx, cancelReady := context.WithTimeout(context.Background(), agentReadyTimeout)
+	defer cancelReady()
+
+	if err := agent.WaitReady(readyCtx, dom, agentProbeInterval); err != nil {
+		return err
+	}
+
+	slog.Info("starting ssh in guest", "image", image.Name)
+
+	commandCtx, cancelCommand := context.WithTimeout(context.Background(), agentCommandTimeout)
+	defer cancelCommand()
+
+	if err := agent.Exec(commandCtx, dom, guestSystemctl, "start", "ssh"); err != nil {
+		return err
+	}
+
+	if err := authorizeKey(commandCtx, dom, image.SSHUser, publicKey); err != nil {
+		return err
+	}
+
+	if !pollSSH(port, sshProbeWindow) {
+		return fmt.Errorf("SSH on %s did not become reachable within %s", guest.Address(port), sshProbeWindow)
+	}
+
+	return nil
+}
+
+func authorizeKey(ctx context.Context, dom agent.Domain, user, publicKey string) error {
+	ticker := time.NewTicker(agentProbeInterval)
+	defer ticker.Stop()
+
+	for {
+		err := agent.AddAuthorizedKey(dom, user, publicKey)
+		if err == nil {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return err
+		case <-ticker.C:
+		}
+	}
+}
+
+func startSSHViaKeystrokes(dom *rawLibvirt.Domain, image *images.Image, port int) error {
 	deadline := time.Now().Add(sshReadyTimeout)
 	for attempt := 1; time.Now().Before(deadline); attempt++ {
 		slog.Info("starting ssh in guest", "attempt", attempt, "image", image.Name)
@@ -152,13 +204,29 @@ func waitForSSH(dom *rawLibvirt.Domain, image *images.Image, port int) error {
 		}
 
 		if pollSSH(port, sshProbeWindow) {
-			slog.Info("reached guest ssh", "address", guest.Address(port), "image", image.Name)
 			return nil
 		}
 	}
 
 	slog.Error("failed to reach guest ssh", "image", image.Name, "address", guest.Address(port), "timeout", sshReadyTimeout)
 	return fmt.Errorf("SSH on %s did not become reachable within %s; run 'hackenv doctor'", guest.Address(port), sshReadyTimeout)
+}
+
+// waitForSSH starts the SSH server of the guest and reports whether the key is already authorized.
+func waitForSSH(dom *rawLibvirt.Domain, image *images.Image, port int, publicKey string) (bool, error) {
+	keyAuthorized := true
+
+	if err := startSSHViaAgent(dom, image, port, publicKey); err != nil {
+		slog.Warn("failed to start ssh via guest agent", "image", image.Name, "fallback", "keystrokes", "err", err)
+		keyAuthorized = false
+
+		if err := startSSHViaKeystrokes(dom, image, port); err != nil {
+			return false, err
+		}
+	}
+
+	slog.Info("reached guest ssh", "address", guest.Address(port), "image", image.Name)
+	return keyAuthorized, nil
 }
 
 func provisionClient(image *images.Image, port int) error {
@@ -193,10 +261,35 @@ func provisionClient(image *images.Image, port int) error {
 	return nil
 }
 
+func loadSigner() (ssh.Signer, error) {
+	privateKeyPath, err := paths.GetDataFilePath(constants.SSHKeypairName)
+	if err != nil {
+		return nil, fmt.Errorf("cannot locate private key: %w", err)
+	}
+
+	privateKey, err := os.ReadFile(privateKeyPath) //#nosec G304
+	if err != nil {
+		return nil, fmt.Errorf("cannot read private key %s: %w", privateKeyPath, err)
+	}
+
+	signer, err := ssh.ParsePrivateKey(privateKey)
+	if err != nil {
+		return nil, fmt.Errorf("cannot parse private key %s: %w", privateKeyPath, err)
+	}
+
+	return signer, nil
+}
+
 func connectGuest(image *images.Image, port int) (*ssh.Client, error) {
+	signer, err := loadSigner()
+	if err != nil {
+		slog.Error("failed to load ssh key", "err", err)
+		return nil, err
+	}
+
 	config := &ssh.ClientConfig{
 		User:            image.SSHUser,
-		Auth:            []ssh.AuthMethod{ssh.Password(image.SSHPassword)},
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer), ssh.Password(image.SSHPassword)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //#nosec G106 -- the guest is a fresh live VM on loopback
 		Timeout:         sshConnectTimeout,
 	}
@@ -231,46 +324,56 @@ func closeSession(session *ssh.Session) {
 	}
 }
 
-func configureClient(image *images.Image, port int) error {
+func readPublicKey() (string, error) {
+	publicKeyPath, err := paths.GetDataFilePath(constants.SSHKeypairName + ".pub")
+	if err != nil {
+		slog.Error("failed to resolve public key path", "err", err)
+		return "", fmt.Errorf("cannot locate public key: %w", err)
+	}
+
+	publicKey, err := os.ReadFile(publicKeyPath) //#nosec G304
+	if err != nil {
+		slog.Error("failed to read public key", "path", publicKeyPath, "err", err)
+		return "", fmt.Errorf("cannot read public key %s: %w", publicKeyPath, err)
+	}
+
+	return string(publicKey), nil
+}
+
+func authorizeKeyCommands(publicKey string) []string {
+	return []string{
+		"mkdir -p ~/.ssh",
+		"chmod 700 ~/.ssh",
+		"printf '" + publicKey + "' >> ~/.ssh/authorized_keys",
+		"chmod 600 ~/.ssh/authorized_keys",
+	}
+}
+
+func configurationCommands(image *images.Image, publicKey string, keyAuthorized bool) []string {
+	cmds := slices.Clone(image.ConfigurationCmds)
+
+	if !keyAuthorized {
+		cmds = append(cmds, authorizeKeyCommands(publicKey)...)
+	}
+
+	cmds = append(cmds,
+		"sudo sed -i '/PasswordAuthentication/s/yes/no/' /etc/ssh/sshd_config",
+		"sudo systemctl reload ssh",
+		"sudo mkdir -p "+guestSharedDir,
+		domain.MountCommand(guestSharedDir),
+	)
+
+	return append(cmds, domain.AutoResizeCommands(image.SSHUser)...)
+}
+
+func configureClient(image *images.Image, port int, publicKey string, keyAuthorized bool) error {
 	client, err := connectGuest(image, port)
 	if err != nil {
 		return err
 	}
 	defer handling.Close(client)
 
-	publicKeyPath, err := paths.GetDataFilePath(constants.SSHKeypairName + ".pub")
-	if err != nil {
-		slog.Error("failed to resolve public key path", "err", err)
-		return fmt.Errorf("cannot locate public key: %w", err)
-	}
-
-	publicKey, err := os.ReadFile(publicKeyPath) //#nosec G304
-	if err != nil {
-		slog.Error("failed to read public key", "path", publicKeyPath, "err", err)
-		return fmt.Errorf("cannot read public key %s: %w", publicKeyPath, err)
-	}
-
-	publicKeyStr := string(publicKey)
-
-	cmds := image.ConfigurationCmds
-	cmds = append(cmds, []string{
-		// Add the SSH key to authorized_keys.
-		"mkdir -p ~/.ssh",
-		"chmod 700 ~/.ssh",
-		"printf '" + publicKeyStr + "' >> ~/.ssh/authorized_keys",
-		"chmod 600 ~/.ssh/authorized_keys",
-
-		// Disable password authentication on SSH.
-		"sudo sed -i '/PasswordAuthentication/s/yes/no/' /etc/ssh/sshd_config",
-		"sudo systemctl reload ssh",
-
-		// Setup a shared directory.
-		"sudo mkdir -p " + guestSharedDir,
-		domain.MountCommand(guestSharedDir),
-	}...)
-	cmds = append(cmds, domain.AutoResizeCommands(image.SSHUser)...)
-
-	for _, cmd := range cmds {
+	for _, cmd := range configurationCommands(image, publicKey, keyAuthorized) {
 		if err := runGuestCommand(client, cmd); err != nil {
 			slog.Error("failed to run guest command", "command", cmd, "err", err)
 			return fmt.Errorf("failed to run command '%s' over SSH: %w", cmd, err)
@@ -371,13 +474,41 @@ func (c *UpCommand) Run(s *options.Options) error {
 		return err
 	}
 
+	reportUpdate := checkForUpdate(&image, localVersion)
+
 	dom, err := createDomain(conn, spec)
 	if err != nil {
 		return err
 	}
 	defer handling.FreeDomain(dom)
 
-	return c.bootAndConfigure(dom, &image, localVersion, port, s)
+	return c.bootAndConfigure(dom, &image, localVersion, port, s, reportUpdate)
+}
+
+// checkForUpdate looks up the latest image version in the background.
+// The returned function waits for the lookup and logs a newer version if there is one.
+func checkForUpdate(image *images.Image, localVersion string) func() {
+	var wg sync.WaitGroup
+	var latestVersion string
+
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), versionCheckTimeout)
+		defer cancel()
+
+		info, err := image.GetDownloadInfo(ctx, false, images.FetchOptions{})
+		if err != nil || info == nil {
+			return
+		}
+		latestVersion = info.Version
+	})
+
+	return func() {
+		wg.Wait()
+
+		if latestVersion != "" && !image.VersionComparer.Eq(latestVersion, localVersion) {
+			slog.Info("found new image version", "image", image.DisplayName, "version", latestVersion)
+		}
+	}
 }
 
 func (c *UpCommand) resolveImage(s *options.Options) (images.Image, string, string, error) {
@@ -394,14 +525,6 @@ func (c *UpCommand) resolveImage(s *options.Options) (images.Image, string, stri
 	}
 
 	localVersion := image.FileVersion(localPath)
-
-	if info, err := image.GetDownloadInfo(context.Background(), false, images.FetchOptions{}); err == nil && info != nil {
-		if !image.VersionComparer.Eq(info.Version, localVersion) {
-			slog.Info("found new image version", "image", image.DisplayName, "version", info.Version)
-		}
-	} else if err != nil {
-		slog.Warn("failed to fetch download info", "image", image.DisplayName, "err", err)
-	}
 
 	if err := ensureSSHKeypairExists(); err != nil {
 		slog.Error("failed to create ssh keypair", "err", err)
@@ -432,22 +555,29 @@ func (c *UpCommand) handleExistingDomain(dom *rawLibvirt.Domain, image *images.I
 	return provisionClient(image, port)
 }
 
-func (c *UpCommand) bootAndConfigure(dom *rawLibvirt.Domain, image *images.Image, version string, port int, opts *options.Options) error {
+func (c *UpCommand) bootAndConfigure(dom *rawLibvirt.Domain, image *images.Image, version string, port int, opts *options.Options, reportUpdate func()) error {
+	publicKey, err := readPublicKey()
+	if err != nil {
+		return err
+	}
+
 	if err := image.Boot(dom, version); err != nil {
 		slog.Error("failed to boot image", "image", image.DisplayName, "err", err)
 		return fmt.Errorf("failed to boot image %s: %w", image.DisplayName, err)
 	}
 
-	if err := waitForSSH(dom, image, port); err != nil {
+	keyAuthorized, err := waitForSSH(dom, image, port, publicKey)
+	if err != nil {
 		return err
 	}
 
-	if err := configureClient(image, port); err != nil {
+	if err := configureClient(image, port, publicKey, keyAuthorized); err != nil {
 		slog.Error("failed to configure guest", "err", err)
 		return fmt.Errorf("cannot configure guest %s: %w", image.DisplayName, err)
 	}
 
 	slog.Info("completed guest setup", "image", image.Name, "address", guest.Address(port))
+	reportUpdate()
 
 	if opts.Provision {
 		if err := provisionClient(image, port); err != nil {

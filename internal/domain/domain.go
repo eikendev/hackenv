@@ -72,6 +72,9 @@ var domainTemplate = template.Must(template.New("domain").Funcs(template.FuncMap
     <channel type='spicevmc'>
       <target type='virtio' name='com.redhat.spice.0'/>
     </channel>
+    <channel type='unix'>
+      <target type='virtio' name='org.qemu.guest_agent.0'/>
+    </channel>
     <video>
       <model type='{{esc .VideoModel}}'/>
     </video>
