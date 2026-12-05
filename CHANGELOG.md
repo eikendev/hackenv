@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.1.0](https://github.com/eikendev/hackenv/compare/v2.0.2...v2.1.0) (2026-12-05)
+
+
+### Features
+
+* **up:** replace fixed delays with guest agent ([a1cede6](https://github.com/eikendev/hackenv/commit/a1cede635597b0850b72ae10f1f7bc48f103a4a5))
+* **up:** share directory through virtiofs ([aa9e8a4](https://github.com/eikendev/hackenv/commit/aa9e8a43af4e1a96d4289413d42d7b76b10a8b52))
+
+
+### Build
+
+* **actions:** bump zizmorcore/zizmor-action ([#51](https://github.com/eikendev/hackenv/issues/51)) ([10a3739](https://github.com/eikendev/hackenv/commit/10a3739a13cf18bcbb09406bfc8f9a94b3e0a2c2))
+* **go:** bump github.com/anacrolix/torrent ([#47](https://github.com/eikendev/hackenv/issues/47)) ([7a3fddf](https://github.com/eikendev/hackenv/commit/7a3fddf8feb71e1d4f86ce5b4005732318edc516))
+* **go:** bump github.com/pion/dtls/v3 from 3.1.13 to 3.1.14 ([#50](https://github.com/eikendev/hackenv/issues/50)) ([5acdc40](https://github.com/eikendev/hackenv/commit/5acdc4068eaec144421e3334a60738adfd7d3f0f))
+* **go:** bump github.com/pion/dtls/v3 from 3.1.4 to 3.1.13 ([#49](https://github.com/eikendev/hackenv/issues/49)) ([a68710f](https://github.com/eikendev/hackenv/commit/a68710fbba89f1f7c2223929a4631a6e8d9817fb))
+
 ## [2.0.2](https://github.com/eikendev/hackenv/compare/v2.0.1...v2.0.2) (2026-11-23)
 
 
