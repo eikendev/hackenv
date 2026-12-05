@@ -24,6 +24,17 @@ func GetDataFilePath(file string) (string, error) {
 	return path, nil
 }
 
+// GetRuntimeFilePath returns a file from the XDG runtime directory.
+func GetRuntimeFilePath(file string) (string, error) {
+	path, err := xdg.RuntimeFile(filepath.Join(constants.XdgAppname, file))
+	if err != nil {
+		slog.Error("failed to resolve runtime path", "file", file, "err", err)
+		return "", fmt.Errorf("cannot resolve runtime file %q: %w", file, err)
+	}
+
+	return path, nil
+}
+
 // EnsureDirExists creates the given directory if it does not exists.
 func EnsureDirExists(path string) error {
 	err := os.MkdirAll(path, 0o750)

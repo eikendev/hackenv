@@ -13,23 +13,31 @@ import (
 const SharedTag = "shared"
 
 // Spec describes the VM to define.
+// The shared directory is served by virtiofsd on SharedSocket when that is set, and through 9p otherwise.
 type Spec struct {
-	Name        string
-	MemoryKiB   int64
-	Cores       int
-	ImagePath   string
-	SharedPath  string
-	Machine     string
-	CPUMode     string
-	VideoModel  string
-	MacAddress  string
-	ForwardHost string
-	SSHPort     int
+	Name         string
+	MemoryKiB    int64
+	Cores        int
+	ImagePath    string
+	SharedPath   string
+	SharedSocket string
+	Machine      string
+	CPUMode      string
+	VideoModel   string
+	MacAddress   string
+	ForwardHost  string
+	SSHPort      int
 }
 
 var domainTemplate = template.Must(template.New("domain").Funcs(template.FuncMap{"esc": escape}).Parse(`<domain type='kvm'>
   <name>{{esc .Name}}</name>
   <memory unit='KiB'>{{.MemoryKiB}}</memory>
+{{- if .SharedSocket}}
+  <memoryBacking>
+    <source type='memfd'/>
+    <access mode='shared'/>
+  </memoryBacking>
+{{- end}}
   <vcpu placement='static'>{{.Cores}}</vcpu>
   <os>
     <type{{if .Machine}} machine='{{esc .Machine}}'{{end}}>hvm</type>
@@ -49,10 +57,18 @@ var domainTemplate = template.Must(template.New("domain").Funcs(template.FuncMap
       <target dev='sda' bus='sata'/>
       <readonly/>
     </disk>
+{{- if .SharedSocket}}
+    <filesystem type='mount'>
+      <driver type='virtiofs' queue='1024'/>
+      <source socket='{{esc .SharedSocket}}'/>
+      <target dir='shared'/>
+    </filesystem>
+{{- else}}
     <filesystem type='mount' accessmode='mapped'>
       <source dir='{{esc .SharedPath}}'/>
       <target dir='shared'/>
     </filesystem>
+{{- end}}
     <interface type='user'>
       <mac address='{{esc .MacAddress}}'/>
       <model type='virtio'/>
@@ -111,7 +127,10 @@ func Render(spec Spec) (string, error) {
 }
 
 // MountCommand returns the guest command that mounts the shared directory at target.
-func MountCommand(target string) string {
+func MountCommand(target string, virtiofs bool) string {
+	if virtiofs {
+		return fmt.Sprintf("sudo mount -t virtiofs %s %s", SharedTag, target)
+	}
 	return fmt.Sprintf("sudo mount -t 9p -o trans=virtio,version=9p2000.L %s %s", SharedTag, target)
 }
 

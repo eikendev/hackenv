@@ -16,6 +16,7 @@ import (
 	"github.com/eikendev/hackenv/internal/constants"
 	"github.com/eikendev/hackenv/internal/images"
 	"github.com/eikendev/hackenv/internal/paths"
+	"github.com/eikendev/hackenv/internal/virtiofs"
 )
 
 const (
@@ -43,6 +44,7 @@ func Checks() []Check {
 		{Name: "ssh", Run: commandCheck("ssh", "ssh", "install the OpenSSH client")},
 		{Name: "ssh-keygen", Run: commandCheck("ssh-keygen", "ssh-keygen", "install the OpenSSH client")},
 		{Name: "viewer", Run: anyCommandCheck("viewer", []string{"virt-viewer", "remmina"}, "install virt-viewer or remmina for hackenv gui")},
+		{Name: "virtiofs", Run: checkVirtiofs},
 		{Name: "selinux labels", Run: checkSELinuxLabels},
 		{Name: "signing keys", Run: checkSigningKeys},
 	}
@@ -200,6 +202,17 @@ func anyCommandCheck(name string, commands []string, hint string) func() Result 
 		}
 		return fail(name, fmt.Sprintf("none of %s found in PATH", strings.Join(commands, ", ")), hint)
 	}
+}
+
+func checkVirtiofs() Result {
+	const name = "virtiofs"
+
+	path, err := virtiofs.FindDaemon()
+	if err != nil {
+		return skip(name, err.Error()+"; the shared directory uses 9p")
+	}
+
+	return pass(name, path)
 }
 
 func checkSELinuxLabels() Result {

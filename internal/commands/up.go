@@ -29,6 +29,7 @@ import (
 	"github.com/eikendev/hackenv/internal/options"
 	"github.com/eikendev/hackenv/internal/paths"
 	"github.com/eikendev/hackenv/internal/units"
+	"github.com/eikendev/hackenv/internal/virtiofs"
 )
 
 const (
@@ -44,7 +45,21 @@ const (
 	versionCheckTimeout = 5 * time.Second
 	guestSharedDir      = "/shared"
 	guestSystemctl      = "/usr/bin/systemctl"
+	guestUserID         = 1000
 )
+
+type bootPlan struct {
+	version      string
+	port         int
+	virtiofs     bool
+	reportUpdate func()
+}
+
+type guestConfig struct {
+	publicKey     string
+	keyAuthorized bool
+	virtiofs      bool
+}
 
 // UpCommand represents the options specific to the up command.
 type UpCommand struct {
@@ -109,20 +124,92 @@ func buildSpec(c *UpCommand, image *images.Image, path string, port int, feature
 	}, nil
 }
 
-func createDomain(conn *rawLibvirt.Connect, spec domain.Spec) (*rawLibvirt.Domain, error) {
+func launchDomain(conn *rawLibvirt.Connect, spec domain.Spec) (*rawLibvirt.Domain, error) {
 	xml, err := domain.Render(spec)
 	if err != nil {
-		slog.Error("failed to build domain xml", "image", spec.Name, "err", err)
 		return nil, fmt.Errorf("cannot build domain definition: %w", err)
 	}
 
 	dom, err := conn.DomainCreateXML(xml, 0)
 	if err != nil {
-		slog.Error("failed to create domain", "image", spec.Name, "hint", "run hackenv doctor", "err", err)
 		return nil, fmt.Errorf("cannot create domain %q: %w", spec.Name, err)
 	}
 
 	return dom, nil
+}
+
+func startSharingDaemon(spec domain.Spec, features libvirt.HostFeatures) (*os.Process, string, error) {
+	if !features.Virtiofs {
+		return nil, "", errors.New("hypervisor does not support virtiofs")
+	}
+
+	binary, err := virtiofs.FindDaemon()
+	if err != nil {
+		return nil, "", err
+	}
+
+	socketPath, err := paths.GetRuntimeFilePath(spec.Name + "-virtiofs.sock")
+	if err != nil {
+		return nil, "", err
+	}
+
+	logPath, err := paths.GetRuntimeFilePath(spec.Name + "-virtiofsd.log")
+	if err != nil {
+		return nil, "", err
+	}
+
+	daemon, err := virtiofs.Start(virtiofs.Options{
+		Binary:     binary,
+		SocketPath: socketPath,
+		SharedDir:  spec.SharedPath,
+		LogPath:    logPath,
+		HostUID:    os.Getuid(),
+		HostGID:    os.Getgid(),
+		GuestUID:   guestUserID,
+		GuestGID:   guestUserID,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+
+	return daemon, socketPath, nil
+}
+
+func createVirtiofsDomain(conn *rawLibvirt.Connect, spec domain.Spec, features libvirt.HostFeatures) (*rawLibvirt.Domain, error) {
+	daemon, socketPath, err := startSharingDaemon(spec, features)
+	if err != nil {
+		return nil, err
+	}
+
+	spec.SharedSocket = socketPath
+
+	dom, err := launchDomain(conn, spec)
+	if err != nil {
+		virtiofs.Stop(daemon)
+		return nil, err
+	}
+
+	return dom, nil
+}
+
+// createDomain starts the VM and reports whether its shared directory uses virtiofs instead of 9p.
+func createDomain(conn *rawLibvirt.Connect, spec domain.Spec, features libvirt.HostFeatures) (*rawLibvirt.Domain, bool, error) {
+	dom, err := createVirtiofsDomain(conn, spec, features)
+	if err == nil {
+		slog.Info("created domain", "image", spec.Name, "sharing", "virtiofs")
+		return dom, true, nil
+	}
+
+	slog.Warn("skipping virtiofs", "image", spec.Name, "fallback", "9p", "reason", err)
+
+	dom, err = launchDomain(conn, spec)
+	if err != nil {
+		slog.Error("failed to create domain", "image", spec.Name, "hint", "run hackenv doctor", "err", err)
+		return nil, false, err
+	}
+
+	slog.Info("created domain", "image", spec.Name, "sharing", "9p")
+	return dom, false, nil
 }
 
 func pollSSH(port int, window time.Duration) bool {
@@ -349,31 +436,31 @@ func authorizeKeyCommands(publicKey string) []string {
 	}
 }
 
-func configurationCommands(image *images.Image, publicKey string, keyAuthorized bool) []string {
+func configurationCommands(image *images.Image, config guestConfig) []string {
 	cmds := slices.Clone(image.ConfigurationCmds)
 
-	if !keyAuthorized {
-		cmds = append(cmds, authorizeKeyCommands(publicKey)...)
+	if !config.keyAuthorized {
+		cmds = append(cmds, authorizeKeyCommands(config.publicKey)...)
 	}
 
 	cmds = append(cmds,
 		"sudo sed -i '/PasswordAuthentication/s/yes/no/' /etc/ssh/sshd_config",
 		"sudo systemctl reload ssh",
 		"sudo mkdir -p "+guestSharedDir,
-		domain.MountCommand(guestSharedDir),
+		domain.MountCommand(guestSharedDir, config.virtiofs),
 	)
 
 	return append(cmds, domain.AutoResizeCommands(image.SSHUser)...)
 }
 
-func configureClient(image *images.Image, port int, publicKey string, keyAuthorized bool) error {
+func configureClient(image *images.Image, port int, config guestConfig) error {
 	client, err := connectGuest(image, port)
 	if err != nil {
 		return err
 	}
 	defer handling.Close(client)
 
-	for _, cmd := range configurationCommands(image, publicKey, keyAuthorized) {
+	for _, cmd := range configurationCommands(image, config) {
 		if err := runGuestCommand(client, cmd); err != nil {
 			slog.Error("failed to run guest command", "command", cmd, "err", err)
 			return fmt.Errorf("failed to run command '%s' over SSH: %w", cmd, err)
@@ -476,13 +563,14 @@ func (c *UpCommand) Run(s *options.Options) error {
 
 	reportUpdate := checkForUpdate(&image, localVersion)
 
-	dom, err := createDomain(conn, spec)
+	dom, usesVirtiofs, err := createDomain(conn, spec, features)
 	if err != nil {
 		return err
 	}
 	defer handling.FreeDomain(dom)
 
-	return c.bootAndConfigure(dom, &image, localVersion, port, s, reportUpdate)
+	plan := bootPlan{version: localVersion, port: port, virtiofs: usesVirtiofs, reportUpdate: reportUpdate}
+	return c.bootAndConfigure(dom, &image, s, plan)
 }
 
 // checkForUpdate looks up the latest image version in the background.
@@ -555,32 +643,33 @@ func (c *UpCommand) handleExistingDomain(dom *rawLibvirt.Domain, image *images.I
 	return provisionClient(image, port)
 }
 
-func (c *UpCommand) bootAndConfigure(dom *rawLibvirt.Domain, image *images.Image, version string, port int, opts *options.Options, reportUpdate func()) error {
+func (c *UpCommand) bootAndConfigure(dom *rawLibvirt.Domain, image *images.Image, opts *options.Options, plan bootPlan) error {
 	publicKey, err := readPublicKey()
 	if err != nil {
 		return err
 	}
 
-	if err := image.Boot(dom, version); err != nil {
+	if err := image.Boot(dom, plan.version); err != nil {
 		slog.Error("failed to boot image", "image", image.DisplayName, "err", err)
 		return fmt.Errorf("failed to boot image %s: %w", image.DisplayName, err)
 	}
 
-	keyAuthorized, err := waitForSSH(dom, image, port, publicKey)
+	keyAuthorized, err := waitForSSH(dom, image, plan.port, publicKey)
 	if err != nil {
 		return err
 	}
 
-	if err := configureClient(image, port, publicKey, keyAuthorized); err != nil {
+	config := guestConfig{publicKey: publicKey, keyAuthorized: keyAuthorized, virtiofs: plan.virtiofs}
+	if err := configureClient(image, plan.port, config); err != nil {
 		slog.Error("failed to configure guest", "err", err)
 		return fmt.Errorf("cannot configure guest %s: %w", image.DisplayName, err)
 	}
 
-	slog.Info("completed guest setup", "image", image.Name, "address", guest.Address(port))
-	reportUpdate()
+	slog.Info("completed guest setup", "image", image.Name, "address", guest.Address(plan.port))
+	plan.reportUpdate()
 
 	if opts.Provision {
-		if err := provisionClient(image, port); err != nil {
+		if err := provisionClient(image, plan.port); err != nil {
 			return fmt.Errorf("failed to provision guest %s: %w", image.DisplayName, err)
 		}
 	}

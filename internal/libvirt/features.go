@@ -25,6 +25,7 @@ type HostFeatures struct {
 	Machine    string
 	CPUMode    string
 	VideoModel string
+	Virtiofs   bool
 }
 
 // ConservativeFeatures returns features every KVM host supports.
@@ -56,6 +57,9 @@ type domainCapabilitiesXML struct {
 		Video struct {
 			Enums []enumXML `xml:"enum"`
 		} `xml:"video"`
+		Filesystem struct {
+			Enums []enumXML `xml:"enum"`
+		} `xml:"filesystem"`
 	} `xml:"devices"`
 }
 
@@ -141,10 +145,12 @@ func applyDomainCapabilities(features HostFeatures, domCaps string) HostFeatures
 		features.VideoModel = "virtio"
 	}
 
+	features.Virtiofs = slices.Contains(enumValues(parsed.Devices.Filesystem.Enums, "driverType"), "virtiofs")
+
 	return features
 }
 
 // String summarises the features for logging.
 func (f HostFeatures) String() string {
-	return fmt.Sprintf("machine=%q cpu=%q video=%q", f.Machine, f.CPUMode, f.VideoModel)
+	return fmt.Sprintf("machine=%q cpu=%q video=%q virtiofs=%t", f.Machine, f.CPUMode, f.VideoModel, f.Virtiofs)
 }

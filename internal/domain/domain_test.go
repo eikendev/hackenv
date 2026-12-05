@@ -87,10 +87,47 @@ func TestRenderEscapesPaths(t *testing.T) {
 	}
 }
 
+func TestRenderVirtiofs(t *testing.T) {
+	spec := baseSpec()
+	spec.SharedSocket = "/run/user/1000/hackenv/kali-virtiofs.sock"
+
+	out := render(t, spec)
+
+	for _, want := range []string{
+		"<source type='memfd'/>",
+		"<access mode='shared'/>",
+		"<driver type='virtiofs' queue='1024'/>",
+		"<source socket='/run/user/1000/hackenv/kali-virtiofs.sock'/>",
+		"<target dir='shared'/>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+
+	if strings.Contains(out, "accessmode='mapped'") {
+		t.Errorf("unexpected 9p filesystem in\n%s", out)
+	}
+}
+
+func TestRenderDefaultsOmitSharedMemory(t *testing.T) {
+	out := render(t, baseSpec())
+
+	for _, unwanted := range []string{"<memoryBacking>", "virtiofs"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("unexpected %q in\n%s", unwanted, out)
+		}
+	}
+}
+
 func TestMountCommand(t *testing.T) {
-	got := MountCommand("/shared")
+	got := MountCommand("/shared", false)
 	if !strings.Contains(got, "-t 9p") || !strings.HasSuffix(got, "shared /shared") {
 		t.Fatalf("MountCommand() = %q", got)
+	}
+
+	if got := MountCommand("/shared", true); got != "sudo mount -t virtiofs shared /shared" {
+		t.Fatalf("MountCommand() with virtiofs = %q", got)
 	}
 }
 

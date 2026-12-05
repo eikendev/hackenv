@@ -72,12 +72,12 @@ func TestPickMachine(t *testing.T) {
 
 func TestApplyDomainCapabilities(t *testing.T) {
 	modern := applyDomainCapabilities(ConservativeFeatures(), sampleDomCaps)
-	if modern.CPUMode != "host-passthrough" || modern.VideoModel != "virtio" {
+	if modern.CPUMode != "host-passthrough" || modern.VideoModel != "virtio" || !modern.Virtiofs {
 		t.Fatalf("modern host = %s", modern)
 	}
 
 	old := applyDomainCapabilities(ConservativeFeatures(), oldDomCaps)
-	if old.CPUMode != "host-model" || old.VideoModel != "qxl" {
+	if old.CPUMode != "host-model" || old.VideoModel != "qxl" || old.Virtiofs {
 		t.Fatalf("old host = %s", old)
 	}
 

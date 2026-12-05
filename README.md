@@ -129,7 +129,9 @@ If the agent does not answer, for example with an older image, hackenv falls bac
 
 hackenv automatically sets up a shared directory between the host and the virtual machine.
 On the host side the directory is `~/.local/share/hackenv/shared`, while on the guest side it is located at `/shared`.
-It is shared through 9p in mapped mode, so everything the guest writes belongs to your host user.
+It is shared through virtiofs when the host has `virtiofsd` 1.13 or newer, and through 9p in mapped mode otherwise.
+Either way, everything the guest writes belongs to your host user; with virtiofs, changing the owner of a file from inside the guest has no effect.
+`hackenv doctor` reports which one your host supports.
 
 ### Troubleshooting
 
