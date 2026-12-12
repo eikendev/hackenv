@@ -9,8 +9,6 @@ builds:
     main: ./cmd/hackenv
     tags:
       - libvirt_dlopen
-      - nosqlite
-      - purego_utp
     env:
       - CGO_ENABLED=1
       # The libvirt headers are architecture independent; the cross compiler does not

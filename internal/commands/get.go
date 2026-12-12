@@ -165,12 +165,7 @@ func downloadTorrent(ctx context.Context, path, torrentURL string, verbose bool)
 		return fmt.Errorf("cannot create download directory: %w", err)
 	}
 
-	logger := slog.New(slog.DiscardHandler)
-	if verbose {
-		logger = slog.Default()
-	}
-
-	downloaded, err := download.Torrent(ctx, metaInfo, downloadDir, logger)
+	downloaded, err := download.Torrent(ctx, metaInfo, downloadDir, verbose)
 	if err != nil {
 		slog.Error("failed to download image", "torrent", torrentURL, "dir", downloadDir, "hint", "rerun to resume", "err", err)
 		return err
