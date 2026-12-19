@@ -10,7 +10,7 @@ require (
 	github.com/cenkalti/rain/v2 v2.5.2
 	github.com/fatih/color v1.19.0
 	github.com/schollz/progressbar/v3 v3.19.1
-	golang.org/x/crypto v0.60.0
+	golang.org/x/crypto v0.61.0
 	golang.org/x/sys v0.51.0
 	libvirt.org/go/libvirt v1.12010.0
 )
@@ -41,7 +41,7 @@ require (
 	github.com/zeebo/bencode v1.0.0 // indirect
 	go.etcd.io/bbolt v1.5.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/term v0.48.0 // indirect
+	golang.org/x/term v0.49.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
