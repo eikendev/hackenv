@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1](https://github.com/eikendev/hackenv/compare/v2.1.0...v2.1.1) (2026-12-19)
+
+
+### Build
+
+* **go:** bump the go-dependencies group across 2 directories with 4 updates ([#54](https://github.com/eikendev/hackenv/issues/54)) ([2c40a74](https://github.com/eikendev/hackenv/commit/2c40a74844e105dd8f0249e702358dfdefba6c33))
+
 ## [2.1.0](https://github.com/eikendev/hackenv/compare/v2.0.2...v2.1.0) (2026-12-12)
 
 
