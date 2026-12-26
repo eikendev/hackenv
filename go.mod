@@ -10,7 +10,7 @@ require (
 	github.com/cenkalti/rain/v2 v2.5.2
 	github.com/fatih/color v1.19.0
 	github.com/schollz/progressbar/v3 v3.19.1
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
 	libvirt.org/go/libvirt v1.12010.0
 )
