@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.1](https://github.com/eikendev/hackenv/compare/v2.1.0...v2.1.1) (2027-01-02)
+
+
+### Build
+
+* **go:** bump golang.org/x/crypto ([#56](https://github.com/eikendev/hackenv/issues/56)) ([7fae46e](https://github.com/eikendev/hackenv/commit/7fae46ecc4be92af513b85c78ab597263ddaf1a0))
+* **go:** bump the go-dependencies group across 2 directories with 3 updates ([#57](https://github.com/eikendev/hackenv/issues/57)) ([ffddfb9](https://github.com/eikendev/hackenv/commit/ffddfb93f1a68d1c4a57b2eb16a18ceb1ddb925f))
+* **go:** bump the go-dependencies group across 2 directories with 4 updates ([#54](https://github.com/eikendev/hackenv/issues/54)) ([2c40a74](https://github.com/eikendev/hackenv/commit/2c40a74844e105dd8f0249e702358dfdefba6c33))
+
 ## [2.1.0](https://github.com/eikendev/hackenv/compare/v2.0.2...v2.1.0) (2026-12-12)
 
 
